@@ -1,4 +1,0 @@
-{
-  "name": "xtpkg",
-  "run": "luauxtx src/main.luau"
-}
