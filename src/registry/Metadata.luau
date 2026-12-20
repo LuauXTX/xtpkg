@@ -3,18 +3,19 @@ local SemVer = require("../package/SemVer")
 local Manifest = require("../package/Manifest")
 local path = require("system/path")
 local Json = require("../package/Json")
+local Identity = require("./Identity")
 local Metadata = {}
-function Metadata.dependencies(deps)
+function Metadata.dependencies(deps, mappings)
     if not Json.object(deps) then error("Metadata dependencies must be an object", 0) end
     local n = 0
     for name, spec in pairs(deps) do
         n += 1; if n > 256 then error("Too many metadata dependencies", 0) end
-        if not Util.name(name) then error("Invalid metadata dependency identity", 0) end
+        Identity.resolve(name, mappings, nil)
         Manifest.specification(spec, true)
     end
     return deps
 end
-function Metadata.validate(data, name, allowLocal)
+function Metadata.validate(data, name, allowLocal, localRegistry)
     if not Json.object(data) or data.name ~= name or not Util.name(name) then error("Registry package identity mismatch: " .. tostring(name), 0) end
     for _, field in ipairs({ "description", "repository" }) do
         if type(data[field]) ~= "string" or #data[field] > 4096 or data[field]:find("%c") then error("Invalid package metadata: " .. field, 0) end
@@ -33,7 +34,10 @@ function Metadata.validate(data, name, allowLocal)
         if record.entry ~= nil and (not Util.relative(record.entry) or not record.entry:match("%.luau?$")) then error("Invalid metadata entrypoint", 0) end
         if record.native ~= nil or record.capabilities ~= nil then error("Native capabilities are not supported by this XTPKG version", 0) end
         if record.dependencies == nil then record.dependencies = {} end
-        record.dependencies = Metadata.dependencies(record.dependencies)
+        if record.registries ~= nil then
+            record.registries = Identity.mappings(record.registries, localRegistry or allowLocal, true)
+        end
+        record.dependencies = Metadata.dependencies(record.dependencies, record.registries)
     end
     if n == 0 then error("Package has no published versions: " .. name, 0) end
     return data
@@ -44,6 +48,7 @@ function Metadata.index(data)
     for name, record in pairs(data.packages) do
         n += 1; if n > 10000 then error("Registry index exceeds package limit", 0) end
         if not Util.name(name) or type(record) ~= "table" or type(record.path) ~= "string" or not Util.relative(record.path) or not record.path:match("%.json$") then error("Unsafe or malformed registry index entry", 0) end
+        if record.path:lower() == "index.json" then error("Package metadata cannot replace the registry index", 0) end
         if seen[record.path:lower()] then error("Duplicate registry metadata path", 0) end
         seen[record.path:lower()] = true
         if record.description ~= nil and (type(record.description) ~= "string" or #record.description > 4096 or record.description:find("%c")) then error("Invalid index description", 0) end

@@ -70,6 +70,11 @@ end
 -- fs.stat follows links in LuauXTX. Use OS metadata to reject links/reparse
 -- points before filesystem traversal, including links in existing ancestors.
 function Util.noLinks(location)
+    if fs.checkPath and process.getenv("COMSPEC") and not location:find("..", 1, true) then
+        local ok = pcall(function() fs.checkPath(location, { allowMissing = true }):await() end)
+        if not ok then error("Unsafe symbolic link/reparse point or inaccessible path: " .. location, 0) end
+        return
+    end
     local r
     if process.getenv("COMSPEC") then
         r = process.exec("powershell.exe", { "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; $p=[IO.Path]::GetFullPath($env:XTPKG_CHECK_PATH); while ($p) { if (Test-Path -LiteralPath $p) { $i=Get-Item -Force -LiteralPath $p; if (($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { exit 2 } }; $p=[IO.Path]::GetDirectoryName($p) }" }, { env = { XTPKG_CHECK_PATH = location } })

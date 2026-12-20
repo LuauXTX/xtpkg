@@ -3,6 +3,7 @@ local path = require("system/path")
 local Toml = require("./Toml")
 local Util = require("./Util")
 local SemVer = require("./SemVer")
+local Identity = require("../registry/Identity")
 local Manifest = {}
 
 function Manifest.specification(spec, registryOnly)
@@ -26,6 +27,7 @@ function Manifest.validate(manifest)
         if p[key] ~= nil and (type(p[key]) ~= "string" or #p[key] == 0 or #p[key] > 4096) then error("package." .. key .. " must be a non-empty string", 0) end
     end
     if p.repository ~= nil and not Util.url(p.repository) then error("package.repository must be a credential-free HTTPS repository URL", 0) end
+    manifest.registries = Identity.mappings(if manifest.registries == nil then {} else manifest.registries, true, true)
     for _, section in ipairs({ "dependencies", "scripts" }) do
         manifest[section] = manifest[section] or {}
         if type(manifest[section]) ~= "table" then error(section .. " must be a table", 0) end
@@ -35,8 +37,8 @@ function Manifest.validate(manifest)
             if count > 256 then error("Too many " .. section .. " declarations (limit 256)", 0) end
             if type(key) ~= "string" or key == "" or type(value) ~= "string" or value == "" then error("Invalid " .. section .. " declaration", 0) end
             if section == "dependencies" then
-                if not Util.name(key) then error("Invalid dependency name: " .. key, 0) end
-                Manifest.specification(value)
+                local _, alias = Identity.split(key)
+                Manifest.specification(value, alias ~= nil)
             end
         end
     end
@@ -63,10 +65,14 @@ function Manifest.load(directory)
 end
 function Manifest.render(manifest)
     Manifest.validate(manifest)
-    if manifest._text then return Toml.dependencies(manifest._text, manifest.dependencies) end
+    if manifest._text then
+        local text = Toml.dependencies(manifest._text, manifest.dependencies, manifest.registries)
+        if #text > 1024 * 1024 then error("xtpkg.toml exceeds size limit", 0) end
+        return text
+    end
     local lines = {}
-    for _, section in ipairs({ "package", "dependencies", "scripts", "bin" }) do
-        if section == "bin" and next(manifest.bin) == nil then continue end
+    for _, section in ipairs({ "package", "registries", "dependencies", "scripts", "bin" }) do
+        if (section == "bin" or section == "registries") and next(manifest[section]) == nil then continue end
         table.insert(lines, "[" .. section .. "]")
         for _, key in ipairs(Util.keys(manifest[section])) do
             local v = manifest[section][key]
@@ -87,8 +93,8 @@ function Manifest.create(directory, options)
     Manifest.save(directory, manifest); return manifest
 end
 function Manifest.addDependency(manifest, name, specification)
-    if not Util.name(name) then error("Invalid dependency name: " .. tostring(name), 0) end
-    Manifest.specification(specification); manifest.dependencies[name] = specification
+    local _, alias = Identity.split(name)
+    Manifest.specification(specification, alias ~= nil); manifest.dependencies[name] = specification
 end
 function Manifest.removeDependency(manifest, name)
     if not manifest.dependencies[name] then error("Dependency not found: " .. tostring(name), 0) end

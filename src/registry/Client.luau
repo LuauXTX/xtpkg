@@ -6,7 +6,19 @@ local Cache = require("../package/Cache")
 local Json = require("../package/Json")
 local Util = require("../package/Util")
 local Metadata = require("./Metadata")
+local Identity = require("./Identity")
+local Manifest = require("../package/Manifest")
 local Client = {}
+function Client.context()
+    local cwd = process.cwd()
+    return Config.context(Manifest.exists(cwd) and Manifest.load(cwd) or nil)
+end
+function Client.select(context, alias)
+    if not alias then return context.default end
+    Identity.alias(alias)
+    if not context.aliases[alias] then error("Unknown registry alias: " .. alias, 0) end
+    return context.aliases[alias]
+end
 function Client.new(options)
     options = options or {}
     local base = Config.validateRegistry(options.registry or Config.registry())
@@ -14,15 +26,21 @@ function Client.new(options)
     local self = { base = base, offline = options.offline or options.frozen, memory = {}, allowLocal = options["allow-local-sources"] and not base:match("^https://") }
     function self:read(relative, validator)
         if self.memory[relative] then return self.memory[relative] end
-        local key = self.base .. "/" .. relative
+        local url = self.base .. "/" .. relative
+        -- Separate the registry root from the index-provided path. Adjacent
+        -- registries can otherwise form the same URL with different splits.
+        local key = self.base .. "\n/" .. relative
+        local function cached()
+            return Cache.read("metadata", key) or Cache.read("metadata", url)
+        end
         local data
         if self.offline then
-            data = Cache.read("metadata", key)
+            data = cached()
             if not data then error("Offline registry metadata is missing: " .. relative .. ". Run an online install/search first.", 0) end
         else
             local body
             if self.base:match("^https://") then
-                local ok, response = pcall(function() return http.fetch(key):await() end)
+                local ok, response = pcall(function() return http.fetch(url):await() end)
                 if not ok or not response.ok then error("Could not retrieve registry metadata: " .. relative .. ". Check registry configuration and connectivity.", 0) end
                 body = response.body
             else
@@ -35,7 +53,7 @@ function Client.new(options)
         end
         data = validator(data)
         if not self.offline and relative ~= "index.json" then
-            local previous = Cache.read("metadata", key)
+            local previous = cached()
             if previous then
                 previous = validator(previous)
                 for version, record in pairs(previous.versions) do
@@ -66,8 +84,20 @@ function Client.new(options)
             end
             error('Package "' .. name .. '" was not found.' .. (#suggestions > 0 and " Did you mean: " .. table.concat(suggestions, ", ") .. "?" or "") .. " Run xtpkg search <term>.", 0)
         end
-        return self:read(record.path, function(data) return Metadata.validate(data, name, self.allowLocal) end)
+        return self:read(record.path, function(data) return Metadata.validate(data, name, self.allowLocal, not self.base:match("^https://")) end)
     end
     return self
+end
+-- A pool is scoped to one command, and never tries a different origin on failure.
+function Client.pool(options)
+    local clients = {}
+    return function(base)
+        if not clients[base] then
+            local args = table.clone(options)
+            args.registry = base
+            clients[base] = Client.new(args)
+        end
+        return clients[base]
+    end
 end
 return Client

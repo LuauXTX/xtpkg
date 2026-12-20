@@ -13,8 +13,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
-          repository: MINTILER-DEV/LuauXTX
-          ref: b2cf171d62d15ebc7e452068054df3133d30cd21
+          repository: LuauXTX/LuauXTX
+          ref: 380fc24581061912dfdcfd427c54130103aad87d
           path: local/runtime
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-python@v5
@@ -31,6 +31,10 @@ jobs:
       - name: Unit and existing integration tests
         shell: pwsh
         run: python -u tests/run.py --runtime "$env:LUAUXTX_BIN"
+      - name: Multi-registry graph and migration
+        env:
+          XTPKG_TEST_IMPORTS: "1"
+        run: python -u tests/registries.py
       - name: Global packages
         run: python -u tests/global.py
       - name: Package manager self-updates

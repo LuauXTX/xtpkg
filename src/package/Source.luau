@@ -45,6 +45,9 @@ function Source.validate(snapshot, expected)
         if manifest.package.name ~= expected.name or manifest.package.version ~= expected.version then error("Downloaded package identity/version does not match resolved metadata", 0) end
         if expected.entry and manifest.package.entry ~= expected.entry then error("Package entrypoint contradicts registry metadata", 0) end
         if expected.dependencies and Json.encode(manifest.dependencies) ~= Json.encode(expected.dependencies) then error("Package dependencies contradict registry metadata/lockfile", 0) end
+        if expected.registries and Json.encode(manifest.registries) ~= Json.encode(expected.registries) then
+            error("Package registry mappings contradict registry metadata/lockfile", 0)
+        end
     end
     return manifest
 end
@@ -119,8 +122,18 @@ function Source.obtain(package, options)
     if package.external and not options["allow-git"] then error("External Git dependencies require --allow-git", 0) end
     local key = Cache.packageKey(package)
     local snapshot = Cache.read("packages", key, 64 * 1024 * 1024)
-    local expected = { name = package.name, version = package.version, entry = package.entry, integrity = package.integrity, dependencies = package.requirements }
+    local expected = { name = package.name, version = package.version, entry = package.entry, integrity = package.integrity, dependencies = package.requirements, registries = package.registries or {} }
     if snapshot then Source.validate(snapshot, expected); return snapshot end
+    -- Legacy cache entries did not contain the registry in their key.
+    -- Accept one only with independently pinned bytes and a verified manifest.
+    if package.registry and package.integrity then
+        snapshot = Cache.read("packages", Cache.packageKey(package, true), 64 * 1024 * 1024)
+        if snapshot then
+            Source.validate(snapshot, expected)
+            if not options.frozen then Cache.write("packages", key, snapshot) end
+            return snapshot
+        end
+    end
     if options.offline or options.frozen then error("Verified cached artifact is missing for " .. package.name .. "@" .. package.version, 0) end
     if package.source:sub(1, 5) == "path:" then snapshot = Source.localSnapshot(package.source:sub(6))
     else

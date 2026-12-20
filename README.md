@@ -1,7 +1,7 @@
 # XTPKG
 
-XTPKG is a LuauXTX package manager with local path dependencies, an approval-based
-Git registry, deterministic SemVer resolution, verified caching, and reproducible
+XTPKG is a LuauXTX package manager with local path dependencies, approval-based
+Git registries, deterministic SemVer resolution, verified caching, and reproducible
 installations. The implementation is Luau and uses LuauXTX's existing filesystem,
 HTTP, crypto, and process APIs. It never runs package install hooks.
 
@@ -141,16 +141,20 @@ local project and is never a registry.
 | `add name@git+https://host/repo#COMMIT --allow-git` | Explicit external Git dependency; COMMIT must be 40 lowercase hex characters |
 | `remove name` | Remove a direct dependency and prune unused packages |
 | `install` | Reproduce the current lock; resolve if roots changed or a lock is absent/legacy |
-| `install --locked` | Require a valid matching v2 lock; allow downloads, forbid lock changes |
-| `install --frozen` | Require a valid matching v2 lock; no registry/resolution/network; use verified cached artifacts only |
+| `install --locked` | Require a valid matching v2 or v3 lock; allow downloads, forbid lock changes |
+| `install --frozen` | Require a valid matching v2 or v3 lock; no registry/resolution/network; use verified cached artifacts only |
 | `install --offline` | No network or source downloads; may resolve using cached registry metadata |
 | `update [name]` | Update within declared ranges; preserve other compatible locked versions for a targeted update |
-| `list [--tree]` | Show direct dependencies or resolved dependency relationships |
-| `search [term]` | Search registry names and descriptions using its index |
+| `list [name] [--tree]` | Show direct dependencies or resolved dependency relationships |
+| `search [term] [--registry alias]` | Search registry names and descriptions using its index |
 | `info name` | Show metadata, versions, and immutable revisions |
-| `outdated` | Show current, highest range-compatible, and latest stable versions |
-| `publish [--dry-run] [--output file]` | Validate a clean committed package and prepare a registry PR submission |
+| `outdated [name]` | Show current, highest range-compatible, and latest stable versions |
+| `publish [--registry alias] [--dry-run] [--output file]` | Validate a clean committed package and prepare a registry PR submission |
 | `cache path/list/verify/clean` | Inspect, verify, or remove managed cache entries |
+| `registry add alias url` | Save a named HTTPS base or absolute local directory |
+| `registry list` and `registry info alias` | Inspect saved locations and the effective default |
+| `registry default alias` and `registry remove alias` | Change the default or remove an inactive alias |
+| `search [term] --all` | Search every distinct configured registry |
 | `config get registry` | Show the effective registry |
 | `config set registry URL` | Persist an HTTPS registry base or absolute local directory |
 | `run script` | Execute an explicitly selected script from the project manifest |
@@ -270,6 +274,80 @@ support run their own implementation. Version output reflects the selected
 package manifest, including older releases whose built-in version text was stale.
 The host install is not deleted or rewritten by a package update.
 
+## Multiple registries
+
+The built-in alias `official` points to the [LuauXTX registry](https://github.com/LuauXTX/xtpkg-registry).
+These commands illustrate a second registry. Substitute an existing registry and package.
+
+```sh
+xtpkg registry add ffixit https://raw.githubusercontent.com/MINTILER/ffixit-registry/main
+xtpkg registry list
+xtpkg registry info ffixit
+xtpkg search --all windows
+xtpkg search --registry ffixit windows
+xtpkg search ffixit:windows
+xtpkg add pretty
+xtpkg add "ffixit:windows@^1.0.0"
+xtpkg add ffixit:author/package
+xtpkg info ffixit:windows
+xtpkg list ffixit:windows --tree
+xtpkg outdated ffixit:windows
+xtpkg update ffixit:windows
+xtpkg remove ffixit:windows
+xtpkg registry default ffixit
+xtpkg registry default official
+xtpkg registry remove ffixit
+```
+
+Aliases are portable lowercase unscoped names up to 60 characters. The names
+`git`, `path`, `file`, `http`, `https` and `default` are reserved. The `official`
+alias cannot be replaced or removed. Switch to another default before removing
+a selected alias. Registry management changes global configuration only.
+A local directory must exist when added, for example `xtpkg registry add team "C:/Dev/registry"`
+or `xtpkg registry add team /srv/registry`. Local mappings require the same
+absolute directory on every machine. Use HTTPS to share a portable project.
+
+When you add a qualified dependency, XTPKG records the alias in your project.
+Check in both `xtpkg.toml` and `xtpkg.lock`. Existing scripts, comments and other
+sections survive dependency edits.
+
+```toml
+[registries]
+ffixit = "https://raw.githubusercontent.com/MINTILER/ffixit-registry/main"
+
+[dependencies]
+pretty = "*"
+"ffixit:windows" = "^1.0.0"
+```
+
+### How a source is selected
+
+1. Explicit aliases on project dependencies and commands use `[registries]`
+   before global aliases. An unknown alias or missing package fails at that source.
+2. For new unqualified dependencies the order is `[registries].default` (a URL
+   or absolute directory), `XTPKG_REGISTRY`, the saved `registry default` or
+   `config set registry` selection, then `official`. Adding an unqualified
+   package from a saved custom default records its location as `default`.
+   An environment-only override stays local to the invocation. `config get registry`
+   reports the machine/environment default outside project selection.
+3. A registry package uses **its own registry** for bare dependencies. A
+   qualified edge uses the mappings in that particular published version, or
+   the fixed `official` alias. It cannot borrow an alias from the consumer.
+   Private path and external Git packages use their declared mappings for
+   qualified names and the project default for bare registry dependencies.
+4. Existing lockfiles pin the resolved graph. A machine default change cannot
+   retarget an existing bare dependency. A conflicting project default or
+   qualified binding fails instead of rewriting a locked source. To change
+   origins intentionally, remove the dependency and add it with a distinct
+   alias, or review the new bindings and explicitly regenerate the lock.
+   Search and info query the requested registry directly.
+
+Use `xtpkg publish --registry ffixit` from a clean package repository to select
+the approval target. The equivalent `xtpkg publish ffixit:author/package` also
+checks that the name matches the committed package. Review the printed destination and submit the generated
+JSON to that registry's maintainers. Publication performs no upload. See the
+[registry metadata contract](registry/README.md) for cross-registry examples.
+
 ## Registry setup
 
 The default public registry is
@@ -367,16 +445,26 @@ range explicitly includes a prerelease with the same major/minor/patch tuple.
 OR ranges, hyphen ranges, and abbreviated versions are currently unsupported.
 
 The resolver deterministically tries highest compatible versions, with bounded
-backtracking and preference for compatible existing locks. One version per name
-is installed; incompatible graphs fail with requirement chains. Cycles fail.
+backtracking and preference for compatible existing locks. One version per canonical registry location and package name
+is installed. Incompatible graphs fail with requirement chains. Cycles fail.
 Limits: 256 packages, 256 declarations per manifest, 128 graph depth, and 10,000
-resolution attempts. An unscoped package cannot also be another package's scope.
+resolution attempts. An unscoped package cannot also be another package's scope in the same registry.
 
 `xtpkg.lock` remains TOML. Format 2 extends the previous package map with roots,
 name, version, source, exact revision, SHA-256 integrity, entrypoint, requirements,
 and resolved dependency versions. Dependency maps are canonical JSON strings
 inside TOML scalars, avoiding unsupported runtime TOML nesting behavior.
 Unchanged roots reuse the exact graph, even if registry metadata changes.
+
+Format 3 adds `defaultRegistry`, root `registries`, and explicit `references`
+from declared names to locked package keys on roots and package versions.
+Each registry package records the canonical registry location, bare name and
+Git identity. Default keys retain their bare name. Other keys prefix the name
+with the full SHA-256 of the canonical location. Changing aliases does not
+duplicate an identical registry/package pair. XTPKG validates all references,
+ranges and reachability before it accepts a lock. Format 2 stays readable,
+including locked and frozen installs, and ordinary single-registry graphs
+continue to use it. Adding a qualified dependency upgrades the graph in place.
 
 Legacy format 1 locks are read and migrated by a normal `install`; they cannot
 meet `--locked`/`--frozen` because they lack immutable artifact identities.
@@ -391,32 +479,37 @@ need a registry configuration at all.
 
 ## Runtime imports
 
-LuauXTX currently supports relative/absolute file imports and built-in modules;
-it does not resolve bare registry names. XTPKG implements its side without
-changing runtime code in another repository:
+With a LuauXTX host that supports registry qualifiers, use the exact
+dependency spelling from the manifest.
 
 ```luau
--- src/main.luau in the application
-local packages = require("../packages/.xtpkg-imports")
-local json = packages.require("example/json")
-
--- Or use the generated relative wrapper directly:
-local sameJson = require("../packages/example/json")
+local pretty = require("pretty")
+local windows = require("ffixit:windows")
+local scoped = require("ffixit:author/package")
 ```
 
-Every package has a sibling `.luau` wrapper that imports its declared entrypoint.
-Its original files live under `packages/<name>/`. Packages can use ordinary
-relative imports to sibling dependency wrappers: an `example/json` package with
-an entry at `init.luau` imports `example/core` via `require("../core")`.
-Adjust relative paths for deeper entrypoints. Existing internal relative imports
-are preserved. No bare `require("example/json")` support is claimed.
+The project map `packages/.xtpkg-imports.json` maps each import name to
+`{path, entry, version, revision, registry}`. Direct qualified imports point
+to the actual package directory. Default packages keep `packages/<name>`.
+Other registries use `packages/_r/<location-digest>/<name>`, with the first
+24 hex digits and collision checks. Every package has a sibling `.luau` wrapper.
+Map paths and entrypoints remain safe relative paths with no colons or traversal.
 
-`packages/.xtpkg-imports.json` is the runtime integration contract: each name
-maps to a relative wrapper path, original entry, resolved version, and revision.
-The generated `.xtpkg-imports.luau` adapter captures LuauXTX's directory-bound
-`require` before exposing its named lookup function. Package code should likewise
-capture `local moduleRequire = require` at module scope when requiring modules
-inside functions, matching this runtime's current loader behavior.
+A package that needs a different binding gets a nearer
+`packages/.xtpkg-imports.json` under its own directory. This map names generated
+forwarding modules for those edges. They import the real entrypoints so one
+module instance can serve multiple aliases. Source files are unchanged. Prefer
+declared names for cross-registry imports. Relative imports within the same
+registry continue to work.
+
+The matching runtime and executable builder validate `alias:name` and
+`alias:scope/name` as package keys and use the nearest map first. Older hosts
+that reject colons can still call the generated adapter from `src/main.luau`
+with `require("../packages/.xtpkg-imports").require("ffixit:windows")`.
+An adapter cannot enable native qualified imports inside downloaded modules
+or older bundle builders. Use an updated host, matching shared runtime, and
+language server for those cases. The language server reads installed maps
+and lock references without executing XTPKG or contacting a registry.
 
 ## Integrity, safety, cache, and transactions
 
@@ -442,8 +535,9 @@ not establish author identity or code trust. This registry has no signatures.
 
 Cache defaults: `%LOCALAPPDATA%/xtpkg/cache`, `$XDG_CACHE_HOME/xtpkg`, or
 `~/.cache/xtpkg`. Override the exact root with `XTPKG_CACHE_DIR`. Metadata keys
-include registry location; artifact keys include source, name, version, and
-revision. Every cache read verifies its envelope checksum, and package reads
+include registry location; artifact keys include canonical registry, source, name,
+version and revision. A legacy artifact without a registry key is reusable
+only when the pinned checksum and manifest both verify. Every cache read verifies its envelope checksum, and package reads
 also check contents and manifest identity. Corruption fails; run `cache clean`
 and reinstall online to repair it. Cleanup checks ownership and deletes only
 known managed files. It never recursively deletes a configured cache root.
@@ -459,11 +553,17 @@ files inside it. Unrelated project files outside it are never replaced.
 ```text
 python -u tests/run.py
 python -u tests/run.py --runtime /absolute/path/to/luauxtx
+python -u tests/registries.py
+python -u tests/self-update.py
 python -u tests/global.py
 python -u tests/init.py
 python -u tests/installers.py
 python -u tests/posix.py
 ```
+
+The multi-registry suite uses two local indexes, exact Git revisions, and a
+seeded offline index. Set `LUAUXTX_BIN` to a compatible native executable and
+`XTPKG_TEST_IMPORTS=1` to exercise direct imports and a standalone build too.
 
 The runner creates temporary Git packages and a registry, exercises the real
 LuauXTX CLI and imports, and uses no public services. Unit suites cover parsing,
@@ -511,9 +611,3 @@ Known limits and follow-up work:
 - The automated suite runs on the current Windows environment; Unix branches
   need platform CI. Public HTTPS retrieval and GitHub hosting need an integration
   smoke test once a real registry is configured.
-- LuauXTX's current loader caches paths without canonicalizing `..`/`.` segments.
-  Different import spellings may instantiate a module more than once. Use a
-  consistent import adapter/path convention until the runtime canonicalizes keys.
-- Next runtime improvements: bounded HTTP/process APIs, non-following filesystem
-  metadata/handles, and a native consumer for `.xtpkg-imports.json`. Next registry
-  improvements: CI immutability checks, code review policy, and signed provenance.

@@ -32,3 +32,58 @@ as a trusted approval gate. The validator is read-only and does not fetch code.
 Local test registries can use absolute paths to Git fixture repositories with
 `--allow-local-sources`; production metadata must use public HTTPS Git URLs.
 No write API or GitHub authentication is required by XTPKG for public installs.
+
+## Cross-registry versions
+
+Use `xtpkg registry add team https://example.org/registry` to name an index,
+then `xtpkg publish --registry team` to prepare a submission for review.
+The command only creates local JSON. Follow the selected maintainer's PR
+instructions. The index stays at `registry_version = 1`. Index keys and
+package names stay unqualified. Each immutable version may add a
+`registries` object alongside its `dependencies`.
+
+For example, a package published to `team` could have these declarations
+in its committed `xtpkg.toml`.
+
+```toml
+[registries]
+helpers = "https://example.org/helpers"
+
+[dependencies]
+core = "^1.0.0"
+"helpers:vendor/codec" = "~2.3.0"
+"official:pretty" = "*"
+```
+
+The corresponding fields inside the version record are shown below.
+Keep the generated source URL, exact Git revision, entrypoint and checksum
+in the complete submission.
+
+```json
+{
+  "registries": {
+    "helpers": "https://example.org/helpers"
+  },
+  "dependencies": {
+    "core": "^1.0.0",
+    "helpers:vendor/codec": "~2.3.0",
+    "official:pretty": "*"
+  }
+}
+```
+
+Here `core` resolves in `team`. The declaring package's mapping determines
+the origin of `vendor/codec`, even if a consuming project defines `helpers`
+differently. The built-in `official` alias always selects LuauXTX. Unqualified
+dependencies of published packages always inherit their parent registry.
+When publishing to another registry, qualify dependencies that must stay at
+their original source. Use HTTPS mappings for distributed packages.
+Remote indexes cannot redirect dependencies to local paths or Git fixtures.
+
+The registry validator checks alias syntax, version ranges, mapping types
+and immutability. Reviewers should check the new version's mappings against
+the committed manifest and confirm that the referenced registries are trusted.
+The installer verifies the snapshot's manifest against the version record.
+A different URL or dependency declaration requires a new version. Keep
+approved mappings in the version record when merging a submission. Older
+records without qualified dependencies need no changes.

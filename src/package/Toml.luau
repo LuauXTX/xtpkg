@@ -38,8 +38,8 @@ function Toml.decode(text)
             if not section then error("Unsupported or malformed TOML table header: " .. line, 0) end
             if seen[section] then error("Duplicate TOML table: " .. section, 0) end
             seen[section] = true
-            if section == "package" or section == "dependencies" or section == "scripts" or section == "bin" then result[section] = {} end
-        elseif section == "package" or section == "dependencies" or section == "scripts" or section == "bin" then
+            if section == "package" or section == "dependencies" or section == "scripts" or section == "registries" or section == "bin" then result[section] = {} end
+        elseif section == "package" or section == "dependencies" or section == "scripts" or section == "registries" or section == "bin" then
             local k, v = line:match('^("[^"\r\n]+")%s*=%s*(.+)$')
             if not k then k, v = line:match("^('[^'\r\n]+')%s*=%s*(.+)$") end
             if not k then k, v = line:match("^([%w_-]+)%s*=%s*(.+)$") end
@@ -51,23 +51,52 @@ function Toml.decode(text)
     end
     return result
 end
-function Toml.dependencies(text, dependencies)
-    local lines, inside, found = {}, false, false
+-- Patch just the requested keys, retaining comments, whitespace, quote style
+-- on unchanged lines, and the original line endings of unrelated sections.
+local function patch(text, section, values)
+    local eol = text:find("\r\n", 1, true) and "\r\n" or "\n"
+    local out, pending, inside, found = {}, table.clone(values), false, false
     local function emit()
-        local keys = {}; for k in pairs(dependencies) do table.insert(keys, k) end; table.sort(keys)
-        for _, k in ipairs(keys) do table.insert(lines, Toml.quote(k) .. " = " .. Toml.quote(dependencies[k])) end
-    end
-    for raw in (text:gsub("\r\n", "\n"):gsub("\n$", "") .. "\n"):gmatch("(.-)\n") do
-        local header = uncomment(raw):match("^%s*(%[.-%])%s*$")
-        if header then
-            if inside then emit(); inside = false end
-            if header == "[dependencies]" then inside = true; found = true end
+        local keys = {}
+        for key in pairs(pending) do table.insert(keys, key) end
+        table.sort(keys)
+        for _, key in ipairs(keys) do
+            if #out > 0 and not out[#out]:match("\n$") then table.insert(out, eol) end
+            table.insert(out, Toml.quote(key) .. " = " .. Toml.quote(pending[key]) .. eol)
         end
-        if not inside or header then table.insert(lines, raw)
-        elseif raw:match("^%s*#") or raw:match("^%s*$") then table.insert(lines, raw) end
     end
-    if inside then emit() end
-    if not found then table.insert(lines, ""); table.insert(lines, "[dependencies]"); emit() end
-    return table.concat(lines, "\n") .. "\n"
+    for raw, ending in text:gmatch("([^\r\n]*)(\r?\n?)") do
+        if raw == "" and ending == "" then continue end
+        local body = uncomment(raw)
+        local header = body:match("^%s*%[([%w_.-]+)%]%s*$")
+        if header then
+            if inside then emit() end
+            inside = header == section
+            found = found or inside
+        elseif inside and body:find("%S") then
+            local prefix, key, value = body:match("^(%s*(%S-)%s*=%s*)(.-)%s*$")
+            if key:match("^[\"']") then key = scalar(key) end
+            if not pending[key] then
+                if #body == #raw then continue end
+                raw = raw:match("^%s*") .. raw:sub(#body + 1)
+            elseif scalar(value) ~= pending[key] then
+                raw = prefix .. Toml.quote(pending[key]) .. raw:sub(#prefix + #value + 1)
+            end
+            pending[key] = nil
+        end
+        table.insert(out, raw .. ending)
+    end
+    if inside then emit()
+    elseif not found and next(pending) then
+        table.insert(out, eol .. "[" .. section .. "]" .. eol)
+        emit()
+    end
+    return table.concat(out)
+end
+
+function Toml.dependencies(text, dependencies, registries)
+    local result = patch(text, "dependencies", dependencies)
+    if registries then result = patch(result, "registries", registries) end
+    return result
 end
 return Toml

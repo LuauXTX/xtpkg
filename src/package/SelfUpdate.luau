@@ -5,6 +5,7 @@ local Manifest = require("./Manifest")
 local Lockfile = require("./Lockfile")
 local Config = require("./Config")
 local Launchers = require("./Launchers")
+local Identity = require("../registry/Identity")
 local SelfUpdate = {}
 local repositories = { ["https://github.com/mintiler-dev/xtpkg"] = true, ["https://github.com/luauxtx/xtpkg"] = true }
 local function repository(url)
@@ -47,9 +48,19 @@ function SelfUpdate.selection()
     if not fs.exists(marker) then return nil end
     if fs.readSync(marker) ~= "xtpkg-global-v1\n" then error("Invalid global ownership marker", 0) end
     local lock = Lockfile.load(directory)
-    if not lock or lock.legacy or not lock.roots.xtpkg or not lock.packages.xtpkg then return nil end
-    local package = lock.packages.xtpkg
-    local location = path.join(directory, "packages", "xtpkg")
+    if not lock or lock.legacy then return nil end
+    local id
+    for _, request in ipairs(Util.keys(lock.roots)) do
+        local target = Lockfile.target(lock, request)
+        local candidate = lock.packages[target]
+        if candidate.name == "xtpkg" and (request == "xtpkg" or candidate.registry == Config.defaultRegistry) then
+            id = target
+            break
+        end
+    end
+    if not id then return nil end
+    local package = lock.packages[id]
+    local location = path.join(directory, "packages", Identity.directory(id, package))
     if not Manifest.exists(location) then return nil end
     local manifest = Manifest.load(location)
     -- A killed replacement can temporarily disagree with the old lock. Keep the

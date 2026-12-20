@@ -55,4 +55,43 @@ check(L.matches(lock, manifest(lock.roots), process.cwd()))
 local pruned = L.prune(lock, manifest({ ["ex/b"] = "*" }), process.cwd())
 check(pruned.packages["ex/a"] == nil and pruned.packages["ex/shared"].version == "1.9.0")
 check(L.prune(lock, manifest({ ["ex/b"] = "^1.0.0" }), process.cwd()) == nil)
+local I = require("../src/registry/Identity")
+local left, right = "https://left.example.test", "https://right.example.test"
+check(I.location("https://LEFT.example.test:443/") == left)
+check(I.key("ex/a", left, right) ~= I.key("ex/a", right, right))
+fails(function() I.mappings({ git = left }, false) end, "reserved")
+fails(function() I.mappings({ official = left }, false) end, "redirected")
+fails(function() I.mappings(J.decode("[]"), false) end, "object")
+fails(function() I.mappings({ other = process.cwd() }, false) end, "local registry")
+fails(function() V.dependencies({ ["other:pkg"] = "*" }) end, "Unknown registry alias")
+fails(function() V.dependencies({ ["other:pkg"] = "path:../pkg" }, {other=left}) end, "version ranges")
+fails(function() V.index({ registry_version=1, packages={ bad={path="index.json"} } }) end, "registry index")
+local Cache = require("../src/package/Cache")
+local function seed(base, name, versions)
+    local file = "packages/" .. name .. ".json"
+    Cache.write("metadata", base .. "/index.json", {registry_version=1,packages={[name]={path=file}}})
+    Cache.write("metadata", base .. "/" .. file, {name=name,description="test",repository=base .. "/repo",versions=versions})
+end
+local a1 = record({["remote:lib"]="*"})
+a1.registries = { remote = right }
+local b1 = record({["remote:lib"]="*"})
+b1.registries = { remote = left }
+seed(left, "lib", {["1.0.0"]=a1})
+seed(right, "lib", {["1.0.0"]=b1})
+local function multi(deps, default)
+    local m = manifest(deps)
+    m.registries = {left=left, duplicate=left, right=right}
+    return R.resolve(process.cwd(),m,{offline=true,registry=default})
+end
+fails(function() multi({["left:lib"]="*"}) end, "Circular dependency")
+seed(right,"lib",{["1.0.0"]=record()})
+local graph = multi({["left:lib"]="*", ["duplicate:lib"]="*"}, left)
+check(graph.references["left:lib"] == graph.references["duplicate:lib"])
+local parent = graph.packages[graph.references["left:lib"]]
+check(graph.packages[parent.references["remote:lib"]].registry == right)
+check(L.render(graph) == L.render(multi({["duplicate:lib"]="*", ["left:lib"]="*"}, right)))
+fails(function() multi({["left:lib"]="*", ["duplicate:lib"]="^2.0.0"}) end, "no version/source satisfies")
+local wrong = J.decode(J.encode(graph))
+wrong.packages[graph.references["left:lib"]].references["remote:lib"] = graph.references["left:lib"]
+fails(function() L.validate(wrong) end, "violates registry")
 print("Resolver/manifest/metadata checks passed: " .. count)

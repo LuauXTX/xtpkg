@@ -35,7 +35,11 @@ function Cache.write(kind, key, data)
     local ok, err = pcall(function() fs.rename(temporary, filename):await() end)
     if not ok then Util.remove(temporary); error(err, 0) end
 end
-function Cache.packageKey(p) return Json.encode({ name = p.name, version = p.version, source = p.source, revision = p.revision }) end
+function Cache.packageKey(p, legacy)
+    local key = { name = p.name, version = p.version, source = p.source, revision = p.revision }
+    if not legacy then key.registry = p.registry end
+    return Json.encode(key)
+end
 function Cache.entries()
     local root, entries = Cache.root(false), {}
     for _, kind in ipairs({ "metadata", "packages" }) do

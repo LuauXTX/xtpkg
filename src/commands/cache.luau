@@ -7,7 +7,12 @@ return { run = function(args)
     if action == "path" then print(Cache.root(false))
     elseif action == "list" then for _, entry in ipairs(Cache.entries()) do print(entry.kind .. "  " .. entry.file) end
     elseif action == "verify" then print("Verified " .. Cache.verify(Source.validate, function(data, key)
-        if key:sub(-11) == "/index.json" then Metadata.index(data) else Metadata.validate(data, data.name, true) end
+        local base, relative = key:match("^(.*)\n/(.+)$")
+        if relative == "index.json" or (not base and key:sub(-11) == "/index.json") then
+            Metadata.index(data)
+        else
+            Metadata.validate(data, data.name, not key:match("^https://"))
+        end
     end) .. " cache entries")
     elseif action == "clean" then args.log("Removed " .. Cache.clean() .. " managed cache entries")
     else error("Usage: xtpkg cache <path|list|verify|clean>", 0) end
